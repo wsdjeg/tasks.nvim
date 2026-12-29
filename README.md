@@ -33,6 +33,8 @@ and can be launched via built-in commands, telescope.nvim, or picker.nvim.
     - [OS-specific Overrides](#os-specific-overrides)
     - [Task Options](#task-options)
 - [🔍 Task Problems Matcher](#-task-problems-matcher)
+    - [Problem Matcher Properties](#problem-matcher-properties)
+    - [Pattern Properties](#pattern-properties)
 - [🔎 Task Auto-detection](#-task-auto-detection)
 - [🔌 Task Provider](#-task-provider)
 - [🐛 Debug](#-debug)
@@ -291,11 +293,12 @@ environment variables, and shell settings for a task:
     env = { NODE_ENV = 'test', DEBUG = 'true' }
 ```
 
-| Option   | Description                                                |
-| -------- | ---------------------------------------------------------- |
-| `cwd`    | Working directory for the task. Supports variable expansion. |
-| `env`    | Environment variables as key-value pairs.                  |
-| `shell`  | Whether to run the command in a shell.                     |
+| Option     | Description                                                                     |
+| ---------- | ------------------------------------------------------------------------------- |
+| `cwd`      | Working directory for the task. Supports variable expansion.                     |
+| `env`      | Environment variables as key-value pairs.                                       |
+| `shell`    | Whether to run the command in a shell.                                          |
+| `encoding` | Output encoding of the command; non-UTF-8 output is converted automatically.     |
 
 ## 🔍 Task Problems Matcher
 
