@@ -4,6 +4,10 @@ A task manager for Neovim, inspired by VSCode's tasks system. Manages task defin
 in TOML config files, supports variable expansion, custom providers, and integrates with
 telescope.nvim / picker.nvim for task selection.
 
+Task execution is delegated to `code-runner.nvim`: tasks are converted into a
+code-runner *runner* (command string + job options) in this repository, and
+launched with `code-runner.open(runner, opts)`.
+
 ---
 
 ## Project Structure
@@ -12,7 +16,8 @@ telescope.nvim / picker.nvim for task selection.
 tasks.nvim/
 ├── lua/
 │   ├── tasks/
-│   │   ├── init.lua          # Main module: setup(), get(), list(), edit(), get_tasks(), expand_task(), reg_provider()
+│   │   ├── init.lua          # Main module: setup(), get(), run(), list(), edit(), get_tasks(), expand_task(), reg_provider()
+│   │   ├── runner.lua        # Task -> code-runner runner conversion: to_runner(task) -> runner, opts
 │   │   ├── config.lua        # Configuration: global_tasks, local_tasks, provider list
 │   │   ├── logger.lua        # Logging utility
 │   │   ├── utils.lua         # Path utilities, menu system, OS detection
@@ -25,7 +30,7 @@ tasks.nvim/
 │       └── sources/
 │           └── tasks.lua     # picker.nvim source
 ├── plugin/
-│   └── tasks.lua             # User commands: Tasks, TasksEdit, TasksEditGlobal
+│   └── tasks.lua             # User commands: TasksSelect, TasksList, TasksEdit
 ├── syntax/
 │   └── tasks-nvim-info.vim   # Syntax for task viewer buffer
 ├── test/
@@ -33,6 +38,7 @@ tasks.nvim/
 │   ├── run.lua               # luaunit test runner
 │   ├── install_deps.lua      # Cross-platform dependency installer
 │   ├── toml.lua              # TOML parser (test dependency)
+│   ├── runner_spec.lua       # Tests for task -> runner conversion and tasks.run()
 │   ├── example_spec.lua      # Example test suite
 │   └── .deps/                # Downloaded dependencies (luaunit)
 ├── .github/
@@ -59,7 +65,7 @@ tasks.nvim/
 | Dependency | Purpose |
 |-----------|---------|
 | [toml.nvim](https://github.com/wsdjeg/toml.nvim) | TOML config file parsing |
-| [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim) | Task execution backend |
+| [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim) | Task execution backend (`code-runner.open(runner, opts)`) |
 | [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) | Optional: fuzzy task picker |
 | [picker.nvim](https://github.com/wsdjeg/picker.nvim) | Optional: alternative fuzzy picker |
 
@@ -68,6 +74,38 @@ tasks.nvim/
 | Dependency | Purpose |
 |-----------|---------|
 | [luaunit](https://github.com/bluebird75/luaunit) | Test framework (auto-downloaded by `make install-deps`) |
+
+---
+
+## Execution Pipeline
+
+All task execution goes through a single entry point, `tasks.run(task)`:
+
+```
+task (TOML)  --expand_task()-->  expanded task
+             --tasks.runner.to_runner()-->  runner (string), opts (table)
+             --code-runner.open(runner, opts)-->  job started
+```
+
+`tasks.runner.to_runner(task)` returns:
+
+| Value | Description |
+|-------|-------------|
+| `runner` | Shell command string: `command` joined with `args` by spaces. `%` is escaped as `%%`, because `code-runner` passes string runners through `printf()` with the current file name as `%s`. `nil` when the task has no `command`. |
+| `opts` | Table passed as the second argument of `code-runner.open()`: `cwd`, `env`, `encoding` (from `task.options`), plus `isBackground` and `problemMatcher` (from the task itself). |
+
+Callers (task viewer, telescope extension, picker source) never call
+`code-runner` directly - they call `tasks.run(task)`:
+
+- `lua/tasks/init.lua` task viewer (`Enter`)
+- `lua/telescope/_extensions/tasks.lua` `select_default`
+- `lua/picker/sources/tasks.lua` `default_action`
+
+```lua
+-- inside tasks.nvim
+local runner, opts = require('tasks.runner').to_runner(task)
+require('code-runner').open(runner, opts)
+```
 
 ---
 
@@ -202,6 +240,20 @@ end
 os.exit(lu.LuaUnit.run())
 ```
 
+### Testing `tasks.run()`
+
+`code-runner` is not a test dependency, so tests substitute a fake module in
+`package.loaded['code-runner']` and assert the arguments passed to `open()`:
+
+```lua
+local saved = package.loaded['code-runner']
+package.loaded['code-runner'] = {
+  open = function(runner, opts) --[[ record ]] end,
+}
+tasks.run({ command = 'echo', args = { 'hi' } })
+package.loaded['code-runner'] = saved
+```
+
 ### Test Environment
 
 `test/minimal_init.lua` sets up:
@@ -303,11 +355,22 @@ local tasks = require('tasks')
 |----------|-------------|
 | `setup(opt)` | Initialize plugin with config |
 | `get()` | Load tasks, show picker menu, return selected task |
+| `run(task)` | Expand a task, convert it into a code-runner runner, call `code-runner.open(runner, opts)` |
 | `list()` | Load tasks, show task viewer buffer |
 | `edit(global)` | Edit global (`true`) or local (`false`) tasks file |
 | `get_tasks()` | Load and return all tasks as a table |
 | `expand_task(task)` | Expand variables in a task definition |
 | `reg_provider(fn)` | Register a custom task provider function |
+
+### Module: `tasks.runner`
+
+```lua
+local task_runner = require('tasks.runner')
+```
+
+| Function | Description |
+|----------|-------------|
+| `to_runner(task)` | Convert an expanded task into `runner, opts` for `code-runner.open()` |
 
 ### Configuration
 

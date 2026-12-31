@@ -23,6 +23,7 @@ local util = require('tasks.utils')
 local toml = require('toml')
 local log = require('tasks.logger')
 local config = require('tasks.config')
+local task_runner = require('tasks.runner')
 
 local function load()
   log.debug('start to load task config:')
@@ -122,6 +123,27 @@ local function expand_task(task)
   return task
 end
 
+--- Expand the task and convert it into a code-runner runner, then hand it
+--- over to `code-runner.open(runner, opts)` for execution.
+---
+--- @param task table
+function M.run(task)
+  if type(task) ~= 'table' or vim.tbl_isempty(task) then
+    return
+  end
+  init_variables()
+  local runner, opts = task_runner.to_runner(expand_task(task))
+  if runner == nil then
+    return
+  end
+  local ok, code_runner = pcall(require, 'code-runner')
+  if not ok then
+    vim.notify('[tasks.nvim] code-runner.nvim is required to run tasks', vim.log.levels.ERROR)
+    return
+  end
+  code_runner.open(runner, opts)
+end
+
 function M.edit(global)
   if global then
     vim.cmd.edit(config.global_tasks)
@@ -151,7 +173,7 @@ local function open_task()
   if string.find(line, '^%[.*%]') then
     task = string.sub(vim.fn.matchstr(line, '^\\[.*\\]'), 2, -2)
     vim.cmd('close')
-    require('code-runner').run_task(expand_task(task_config[task]))
+    M.run(task_config[task])
   end
 end
 
@@ -238,3 +260,4 @@ function M.setup(opt)
 end
 
 return M
+

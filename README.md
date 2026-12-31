@@ -8,6 +8,10 @@ Tasks are defined in simple TOML files, support VSCode-style variable expansion,
 OS-specific overrides, problem matchers for quickfix integration,
 and can be launched via built-in commands, telescope.nvim, or picker.nvim.
 
+Task execution is delegated to [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim):
+`tasks.nvim` converts each task into a code-runner runner and opens it with
+`code-runner.open(runner, opts)`.
+
 [![Run Tests](https://github.com/wsdjeg/tasks.nvim/actions/workflows/test.yml/badge.svg)](https://github.com/wsdjeg/tasks.nvim/actions/workflows/test.yml)
 [![GitHub License](https://img.shields.io/github/license/wsdjeg/tasks.nvim)](LICENSE)
 [![GitHub Issues or Pull Requests](https://img.shields.io/github/issues/wsdjeg/tasks.nvim)](https://github.com/wsdjeg/tasks.nvim/issues)
@@ -27,6 +31,7 @@ and can be launched via built-in commands, telescope.nvim, or picker.nvim.
     - [Task Viewer Keybindings](#task-viewer-keybindings)
     - [telescope.nvim extension](#telescopenvim-extension)
     - [picker.nvim extension](#pickernvim-extension)
+- [🔁 How Tasks Are Executed](#-how-tasks-are-executed)
 - [📝 Custom Tasks](#-custom-tasks)
     - [Task Properties](#task-properties)
     - [Variable Expansion](#variable-expansion)
@@ -56,7 +61,8 @@ and can be launched via built-in commands, telescope.nvim, or picker.nvim.
 - Extensible task provider API for custom auto-detection
 - Integration with [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) and [picker.nvim](https://github.com/wsdjeg/picker.nvim)
 - Background task support
-- Powered by [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim) for task execution
+- Tasks are converted into a code-runner runner and launched with
+  `code-runner.open(runner, opts)` ([code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim))
 
 ## 📦 Installation
 
@@ -177,6 +183,49 @@ you can use `:Picker tasks` to fuzzy find and run a task:
 
 ```vim
 :Picker tasks
+```
+
+## 🔁 How Tasks Are Executed
+
+Every entry point (task viewer, telescope extension, picker source, `:TasksSelect`)
+calls the same function, `tasks.run(task)`:
+
+```
+task (TOML)
+  -> tasks.expand_task()              expand ${variables}, apply OS override
+  -> tasks.runner.to_runner()         task -> runner string + opts
+  -> code-runner.open(runner, opts)   open the runner window and start the job
+```
+
+`tasks.runner.to_runner(task)` returns two values:
+
+- **runner**: the shell command string, i.e. `command` followed by `args` joined
+  with spaces. A task without `command` produces `nil` and is not run.
+  `%` in the command is escaped as `%%`, because code-runner passes string
+  runners through `printf()` with the current file name as `%s`.
+- **opts**: passed as the second argument of `code-runner.open()`:
+  - `cwd`, `env`, `encoding` taken from `task.options`
+  - `isBackground`, `problemMatcher` taken from the task itself
+
+You can configure a task in `.tasks.toml`:
+
+```toml
+[build]
+    command = 'make'
+    args = ['build']
+
+[build.options]
+    cwd = '${workspaceFolder}'
+    env = { CC = 'clang' }
+```
+
+which runs as:
+
+```lua
+require('code-runner').open('make build', {
+  cwd = '/path/to/project',
+  env = { CC = 'clang' },
+})
 ```
 
 ## 📝 Custom Tasks

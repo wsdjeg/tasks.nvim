@@ -5,7 +5,6 @@ local entry_display = require('telescope.pickers.entry_display')
 local finders = require('telescope.finders')
 local pickers = require('telescope.pickers')
 local taskmanager = require('tasks')
-local runner = require('code-runner')
 
 local function prepare_project_task_output(register)
   local rst = {}
@@ -77,7 +76,7 @@ local function show_taskconfig(opts)
         actions.select_default:replace(function()
           local entry = action_state.get_selected_entry()
           actions.close(prompt_bufnr)
-          runner.run_task(taskmanager.expand_task(entry.value.task))
+          taskmanager.run(entry.value.task)
         end)
         return true
       end,
@@ -95,3 +94,4 @@ return require('telescope').register_extension({
     tasks = run,
   },
 })
+

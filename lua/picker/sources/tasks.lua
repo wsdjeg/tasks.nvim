@@ -63,10 +63,8 @@ function M.get()
 end
 
 function M.default_action(entry)
-  local ok, runner = pcall(require, 'code-runner')
-  if ok then
-    runner.run_task(taskmanager.expand_task(entry.value))
-  end
+  taskmanager.run(entry.value)
 end
 
 return M
+
