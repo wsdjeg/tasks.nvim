@@ -77,7 +77,7 @@ tasks.nvim/
 ### Test
 
 | Dependency | Purpose |
-|-----------|-----------|
+|-----------|---------|
 | [luaunit](https://github.com/bluebird75/luaunit) | Test framework (auto-downloaded by `make install-deps`) |
 
 ---
@@ -112,7 +112,7 @@ Task-level properties are mapped onto code-runner options:
 
 | Task property | Mapping | Description |
 |---------------|---------|-------------|
-| `isBackground` | `opts.keep = true`, `opts.show = false` | `keep` keeps the job alive when the next task is opened (`open()` would otherwise stop it); `show = false` means no runner window is opened for it. code-runner treats `keep = true` as implying `show = false`. |
+| `isBackground` | `opts.keep = true`, `opts.show = false` | `keep` keeps the job alive when the next task is opened (`open()` would otherwise stop it); `show = false` means no runner window is opened for it. In code-runner the two are orthogonal: `keep` only decides the job's lifetime, `show` only decides whether the output is written into the runner window. A background task must therefore set both explicitly - with only `keep = true`, a kept job writes its output to the runner window whenever that window is free. |
 | `problemMatcher` | `opts.on_stdout`, `opts.on_stderr`, `opts.on_exit` | See `tasks.problems.callbacks(matcher, title)`: output is buffered and turned into quickfix items when the job exits. |
 
 Both are read from the **expanded** task, and `expand_task()` merges the OS
