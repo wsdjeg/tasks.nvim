@@ -77,7 +77,7 @@ tasks.nvim/
 ### Test
 
 | Dependency | Purpose |
-|-----------|---------|
+|-----------|-----------|
 | [luaunit](https://github.com/bluebird75/luaunit) | Test framework (auto-downloaded by `make install-deps`) |
 
 ---
