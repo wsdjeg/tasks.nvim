@@ -35,10 +35,15 @@ end
 ---   opts.cwd            from `task.options.cwd`
 ---   opts.env            from `task.options.env`
 ---   opts.encoding       from `task.options.encoding`
+---   opts.keep           `true` for `isBackground` tasks: the job survives the
+---                       next `code-runner.open()` instead of being stopped
+---   opts.show           `false` for `isBackground` tasks: no runner window is
+---                       opened for them
 ---
---- `isBackground` and `problemMatcher` are handled by tasks.nvim itself
---- (`tasks.background` and `tasks.problems`) and are not part of the opts
---- handed to code-runner.
+--- `isBackground` is the task-level spelling of code-runner's `keep` + `show`
+--- pair. `problemMatcher` is not part of the opts either: `tasks.run()` passes
+--- it as `on_stdout` / `on_stderr` / `on_exit` callbacks (see
+--- `tasks.problems.callbacks()`).
 ---
 --- @param task table
 --- @return string|nil runner
@@ -61,6 +66,12 @@ function M.to_runner(task)
   end
   if options.encoding then
     opts.encoding = options.encoding
+  end
+  if task.isBackground then
+    -- a background task keeps running while other tasks are launched, and it
+    -- does not need a window to show anything in
+    opts.keep = true
+    opts.show = false
   end
   return cmd, opts
 end

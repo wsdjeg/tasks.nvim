@@ -1,128 +1,124 @@
 -- test/background_spec.lua
--- Tests for tasks.background: running tasks in the background with job.nvim
+-- Tests for background tasks: `isBackground` is translated into the
+-- `keep` / `show` options of code-runner, so tasks.nvim has a single
+-- execution path and never starts a job itself.
 
 local lu = require('luaunit')
 local tasks = require('tasks')
-local background = require('tasks.background')
 
 ------------------------------------------------------------------
--- Fake job.nvim
+-- Fake code-runner
 ------------------------------------------------------------------
-local fake_job = {
-  started = {},
-  next_id = 100,
+local fake_runner = {
+  calls = {},
+  stopped = nil,
+  next_id = 500,
 }
 
-local function install_fake_job()
-  fake_job.next_id = 100
-  fake_job.started = {}
-  package.loaded['job'] = {
-    start = function(cmd, opts)
-      fake_job.next_id = fake_job.next_id + 1
-      table.insert(fake_job.started, { id = fake_job.next_id, cmd = cmd, opts = opts })
-      return fake_job.next_id
+local function with_fake_code_runner(fn)
+  local saved = package.loaded['code-runner']
+  fake_runner.calls = {}
+  fake_runner.stopped = nil
+  package.loaded['code-runner'] = {
+    open = function(cmd, opts)
+      fake_runner.next_id = fake_runner.next_id + 1
+      table.insert(fake_runner.calls, { id = fake_runner.next_id, cmd = cmd, opts = opts })
+      return fake_runner.next_id
     end,
-    stop = function() end,
+    stop = function(id)
+      fake_runner.stopped = id
+    end,
+    status = function()
+      return ' 1 running, 0 done'
+    end,
   }
-end
-
-local function with_fake_job(fn)
-  local saved = package.loaded['job']
-  install_fake_job()
-  background.reset()
   local ok, err = pcall(fn)
-  package.loaded['job'] = saved
-  background.reset()
+  package.loaded['code-runner'] = saved
   if not ok then
     error(err)
   end
 end
 
 ------------------------------------------------------------------
--- TestBackgroundStart: starting a background job
+-- TestBackgroundTask: isBackground -> keep + show
 ------------------------------------------------------------------
-TestBackgroundStart = {}
+TestBackgroundTask = {}
 
-function TestBackgroundStart:test_start_calls_job_start()
-  with_fake_job(function()
-    local id = background.start('my task', 'echo hi', {})
-    lu.assertEquals(id, 101)
-    lu.assertEquals(#fake_job.started, 1)
-    lu.assertEquals(fake_job.started[1].cmd, 'echo hi')
-    lu.assertEquals(background.ids()[1], id)
-  end)
-end
-
-function TestBackgroundStart:test_start_forwards_job_options()
-  with_fake_job(function()
-    background.start('my task', 'make', {
-      cwd = '/tmp/project',
-      env = { CC = 'clang' },
-      encoding = 'gbk',
+function TestBackgroundTask:test_background_task_keeps_job_and_hides_window()
+  with_fake_code_runner(function()
+    tasks.run({
+      command = 'echo',
+      args = { 'bg' },
+      isBackground = true,
     })
-    local opts = fake_job.started[1].opts
-    lu.assertEquals(opts.cwd, '/tmp/project')
-    lu.assertEquals(opts.env.CC, 'clang')
-    lu.assertEquals(opts.encoding, 'gbk')
+    lu.assertEquals(#fake_runner.calls, 1)
+    local opts = fake_runner.calls[1].opts
+    lu.assertEquals(fake_runner.calls[1].cmd, 'echo bg')
+    lu.assertTrue(opts.keep, 'a background task must not be stopped by the next task')
+    lu.assertFalse(opts.show, 'a background task must not open the runner window')
   end)
 end
 
-function TestBackgroundStart:test_start_installs_exit_callback()
-  with_fake_job(function()
-    background.start('my task', 'echo hi', {})
-    lu.assertEquals(type(fake_job.started[1].opts.on_exit), 'function')
+function TestBackgroundTask:test_foreground_task_has_no_keep_or_show()
+  with_fake_code_runner(function()
+    tasks.run({ command = 'make build' })
+    lu.assertEquals(#fake_runner.calls, 1)
+    local opts = fake_runner.calls[1].opts
+    lu.assertNil(opts.keep)
+    lu.assertNil(opts.show)
   end)
 end
 
-function TestBackgroundStart:test_start_without_job_module_returns_zero()
-  local saved = package.loaded['job']
-  package.loaded['job'] = nil
-  local id = background.start('my task', 'echo hi', {})
-  package.loaded['job'] = saved
-  lu.assertEquals(id, 0)
-end
-
-function TestBackgroundStart:test_start_with_invalid_command_returns_zero()
-  local saved = package.loaded['job']
-  package.loaded['job'] = {
-    start = function()
-      return -1
-    end,
-  }
-  background.reset()
-  local id = background.start('my task', 'no-such-binary', {})
-  package.loaded['job'] = saved
-  background.reset()
-  lu.assertEquals(id, 0)
-end
-
-------------------------------------------------------------------
--- TestBackgroundExit: exit handling and status
-------------------------------------------------------------------
-TestBackgroundExit = {}
-
-function TestBackgroundExit:test_exit_marks_job_done()
-  with_fake_job(function()
-    background.start('my task', 'echo hi', {})
-    lu.assertNotEquals(background.status():find('1 running', 1, true), nil)
-    local opts = fake_job.started[1].opts
-    opts.on_exit(101, 0, 0)
-    lu.assertNotNil(background.status():find('0 running', 1, true))
-    lu.assertNotNil(background.status():find('1 done', 1, true))
-  end)
-end
-
-function TestBackgroundExit:test_exit_with_problem_matcher_fills_quickfix()
-  with_fake_job(function()
-    background.start('my task', 'make', {}, {
-      useStdout = true,
-      errorformat = '%f:%l:%c %m',
+function TestBackgroundTask:test_background_task_expands_variables()
+  with_fake_code_runner(function()
+    tasks.run({
+      command = 'echo ${workspaceFolderBasename}',
+      isBackground = true,
     })
-    local opts = fake_job.started[1].opts
+    lu.assertEquals(#fake_runner.calls, 1)
+    lu.assertNil(
+      fake_runner.calls[1].cmd:find('${', 1, true),
+      'variables should be expanded before handing the task to code-runner'
+    )
+  end)
+end
+
+function TestBackgroundTask:test_background_flag_survives_os_override()
+  -- the OS sub-table is merged into the task, so isBackground is kept even
+  -- when the override only replaces the command
+  with_fake_code_runner(function()
+    tasks.run({
+      command = 'echo default',
+      isBackground = true,
+      linux = { command = 'echo linux' },
+      osx = { command = 'echo osx' },
+      windows = { command = 'echo windows' },
+    })
+    lu.assertEquals(#fake_runner.calls, 1)
+    lu.assertTrue(fake_runner.calls[1].opts.keep)
+    lu.assertFalse(fake_runner.calls[1].opts.show)
+  end)
+end
+
+function TestBackgroundTask:test_background_task_with_problem_matcher()
+  with_fake_code_runner(function()
+    tasks.run({
+      command = 'make',
+      description = 'my task',
+      isBackground = true,
+      problemMatcher = {
+        useStdout = true,
+        errorformat = '%f:%l:%c %m',
+      },
+    })
+    lu.assertEquals(#fake_runner.calls, 1)
+    local opts = fake_runner.calls[1].opts
     lu.assertEquals(type(opts.on_stdout), 'function')
     lu.assertEquals(type(opts.on_stderr), 'function')
-    opts.on_stdout(101, { 'tasks_background.lua:3:1 a problem' })
-    opts.on_exit(101, 0, 0)
+    lu.assertEquals(type(opts.on_exit), 'function')
+    lu.assertNil(opts.problemMatcher)
+    opts.on_stdout({ 'tasks_background.lua:3:1 a problem' })
+    opts.on_exit(0, 0)
     local qf = vim.fn.getqflist({ title = 1, items = 1 })
     lu.assertEquals(qf.title, ' task: my task')
     lu.assertEquals(#qf.items, 1)
@@ -131,89 +127,41 @@ function TestBackgroundExit:test_exit_with_problem_matcher_fills_quickfix()
   end)
 end
 
-function TestBackgroundExit:test_status_starts_empty()
-  background.reset()
-  lu.assertEquals(background.status(), ' 0 running, 0 done')
-end
-
-function TestBackgroundExit:test_stop_without_job_module_does_not_throw()
-  background.reset()
-  local ok, err = pcall(background.stop)
-  lu.assertTrue(ok, 'stop() should not throw: ' .. tostring(err))
-end
-
 ------------------------------------------------------------------
--- TestTasksRunBackground: tasks.run() routes isBackground to tasks.background
+-- TestTasksJobControl: status() / stop() delegate to code-runner
 ------------------------------------------------------------------
-TestTasksRunBackground = {}
+TestTasksJobControl = {}
 
-function TestTasksRunBackground:test_background_task_does_not_use_code_runner()
-  with_fake_job(function()
-    local saved = package.loaded['code-runner']
-    local opened = 0
-    package.loaded['code-runner'] = {
-      open = function()
-        opened = opened + 1
-      end,
-    }
-    local ok, err = pcall(function()
-      tasks.run({
-        command = 'echo',
-        args = { 'bg' },
-        isBackground = true,
-      })
-    end)
-    package.loaded['code-runner'] = saved
-    if not ok then
-      error(err)
-    end
-    lu.assertEquals(opened, 0, 'background tasks must not open the runner window')
-    lu.assertEquals(#fake_job.started, 1)
-    lu.assertEquals(fake_job.started[1].cmd, 'echo bg')
+function TestTasksJobControl:test_status_delegates_to_code_runner()
+  with_fake_code_runner(function()
+    lu.assertEquals(tasks.status(), ' 1 running, 0 done')
   end)
 end
 
-function TestTasksRunBackground:test_background_task_expands_variables()
-  with_fake_job(function()
-    tasks.run({
-      command = 'echo ${workspaceFolderBasename}',
-      isBackground = true,
-    })
-    lu.assertEquals(#fake_job.started, 1)
-    lu.assertNil(
-      fake_job.started[1].cmd:find('${', 1, true),
-      'variables should be expanded before starting the job'
-    )
+function TestTasksJobControl:test_status_without_code_runner_returns_empty()
+  local saved = package.loaded['code-runner']
+  package.loaded['code-runner'] = nil
+  local ok, status = pcall(tasks.status)
+  package.loaded['code-runner'] = saved
+  lu.assertTrue(ok, 'status() should not throw without code-runner: ' .. tostring(status))
+  lu.assertEquals(status, '')
+end
+
+function TestTasksJobControl:test_stop_delegates_to_code_runner()
+  with_fake_code_runner(function()
+    tasks.stop(42)
+    lu.assertEquals(fake_runner.stopped, 42)
+    tasks.stop()
+    lu.assertNil(fake_runner.stopped)
   end)
 end
 
-function TestTasksRunBackground:test_background_flag_survives_os_override()
-  -- expand_task() replaces the task table with the OS sub-table, so the flag
-  -- has to be read before expansion
-  with_fake_job(function()
-    local saved = package.loaded['code-runner']
-    local opened = 0
-    package.loaded['code-runner'] = {
-      open = function()
-        opened = opened + 1
-      end,
-    }
-    local ok, err = pcall(function()
-      tasks.run({
-        command = 'echo default',
-        isBackground = true,
-        linux = { command = 'echo linux' },
-        osx = { command = 'echo osx' },
-        windows = { command = 'echo windows' },
-      })
-    end)
-    package.loaded['code-runner'] = saved
-    if not ok then
-      error(err)
-    end
-    lu.assertEquals(opened, 0)
-    lu.assertEquals(#fake_job.started, 1)
-  end)
+function TestTasksJobControl:test_stop_without_code_runner_does_not_throw()
+  local saved = package.loaded['code-runner']
+  package.loaded['code-runner'] = nil
+  local ok, err = pcall(tasks.stop)
+  package.loaded['code-runner'] = saved
+  lu.assertTrue(ok, 'stop() should not throw without code-runner: ' .. tostring(err))
 end
 
 ------------------------------------------------------------------

@@ -109,16 +109,43 @@ function TestToRunnerOptions:test_no_options_gives_no_extra_opts()
   lu.assertEquals(opts.file, false)
 end
 
-function TestToRunnerOptions:test_background_and_problem_matcher_not_in_opts()
-  -- background jobs and problem matchers are handled by tasks.nvim itself,
-  -- code-runner's open() only accepts job options
+function TestToRunnerOptions:test_foreground_task_has_no_keep_or_show()
+  -- code-runner defaults: keep = false (stopped by the next open()),
+  -- show = true (runner window is opened)
+  local _, opts = runner.to_runner({ command = 'make' })
+  lu.assertNil(opts.keep)
+  lu.assertNil(opts.show)
+end
+
+function TestToRunnerOptions:test_background_task_sets_keep_and_show_false()
+  local _, opts = runner.to_runner({
+    command = 'npm run watch',
+    isBackground = true,
+  })
+  lu.assertTrue(opts.keep, 'background tasks must survive the next open()')
+  lu.assertFalse(opts.show, 'background tasks must not open a runner window')
+end
+
+function TestToRunnerOptions:test_is_background_not_forwarded_raw()
+  -- the task-level spelling is not a code-runner option, only keep/show are
   local _, opts = runner.to_runner({
     command = 'make',
     isBackground = true,
-    problemMatcher = { errorformat = '%f:%l:%m' },
   })
   lu.assertNil(opts.isBackground)
+end
+
+function TestToRunnerOptions:test_problem_matcher_not_in_opts()
+  -- problemMatcher is passed as the on_stdout / on_stderr / on_exit callbacks
+  -- of code-runner.open(), never as an option of its own
+  local _, opts = runner.to_runner({
+    command = 'make',
+    problemMatcher = { errorformat = '%f:%l:%m' },
+  })
   lu.assertNil(opts.problemMatcher)
+  lu.assertNil(opts.on_stdout)
+  lu.assertNil(opts.on_stderr)
+  lu.assertNil(opts.on_exit)
 end
 
 ------------------------------------------------------------------
@@ -134,6 +161,7 @@ local function with_fake_code_runner(fn)
   package.loaded['code-runner'] = {
     open = function(cmd, opts)
       table.insert(fake_runner.calls, { cmd = cmd, opts = opts })
+      return #fake_runner.calls
     end,
   }
   local ok, err = pcall(fn)
@@ -217,6 +245,40 @@ function TestTasksRun:test_run_with_problem_matcher_passes_callbacks()
   lu.assertEquals(type(opts.on_stderr), 'function')
   lu.assertEquals(type(opts.on_exit), 'function')
   lu.assertNil(opts.problemMatcher)
+end
+
+function TestTasksRun:test_run_problem_matcher_callbacks_fill_quickfix()
+  with_fake_code_runner(function()
+    tasks.run({
+      command = 'make test',
+      description = 'unit test',
+      problemMatcher = { useStdout = true, errorformat = '%f:%l:%c %m' },
+    })
+    local opts = fake_runner.calls[1].opts
+    opts.on_stdout({ 'tasks_runner.lua:9:2 something is off' })
+    opts.on_exit(0, 0)
+    local qf = vim.fn.getqflist({ title = 1, items = 1 })
+    lu.assertEquals(qf.title, ' task: unit test')
+    lu.assertEquals(#qf.items, 1)
+    lu.assertEquals(qf.items[1].lnum, 9)
+    pcall(vim.cmd, 'cclose')
+  end)
+end
+
+function TestTasksRun:test_run_uses_task_fields_from_os_override()
+  -- OS override is merged, not replacing the task table
+  with_fake_code_runner(function()
+    tasks.run({
+      command = 'echo default',
+      args = { 'default-arg' },
+      description = 'os task',
+      linux = { command = 'echo linux', args = { 'linux-arg' } },
+      osx = { command = 'echo osx', args = { 'osx-arg' } },
+      windows = { command = 'echo windows', args = { 'win-arg' } },
+    })
+    lu.assertEquals(#fake_runner.calls, 1)
+    lu.assertNotNil(fake_runner.calls[1].cmd:find('arg', 1, true))
+  end)
 end
 
 ------------------------------------------------------------------

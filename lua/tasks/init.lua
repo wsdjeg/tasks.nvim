@@ -24,7 +24,6 @@ local toml = require('toml')
 local log = require('tasks.logger')
 local config = require('tasks.config')
 local task_runner = require('tasks.runner')
-local background = require('tasks.background')
 local problems = require('tasks.problems')
 
 local function load()
@@ -104,12 +103,19 @@ local function map(t, f)
 end
 
 local function expand_task(task)
+  local override
   if task.windows and util.isWindows then
-    task = task.windows
+    override = task.windows
   elseif task.osx and util.isOSX then
-    task = task.osx
+    override = task.osx
   elseif task.linux and util.isLinux then
-    task = task.linux
+    override = task.linux
+  end
+  if override then
+    -- the OS sub-table is merged into the task, so properties that are not
+    -- repeated there (isBackground, problemMatcher, description, ...) keep
+    -- their value; `args` and `options` are replaced as a whole
+    task = vim.tbl_extend('force', task, override)
   end
   if task.command and type(task.command) == 'string' then
     task.command = replace_variables(task.command)
@@ -127,46 +133,66 @@ end
 
 --- Run a task.
 ---
---- The task is expanded, converted into a code-runner runner, and then:
+--- Every task, foreground or background, is handed to code-runner:
+--- `tasks.runner.to_runner()` turns the task into a runner string plus the
+--- options of `code-runner.open(runner, opts)`, where `isBackground` becomes
+--- `keep = true` (the job is not stopped by the next task) and `show = false`
+--- (no runner window is opened for it).
 ---
---- - `isBackground` tasks are started with job.nvim, because code-runner keeps
----   a single runner window and stops the previous runner on every `open()`
---- - foreground tasks are handed to `code-runner.open(runner, opts)`
---- - when the task defines a `problemMatcher`, its output is collected through
----   the code-runner callbacks and turned into quickfix items on exit
+--- `problemMatcher` is not an option of its own: it is passed as the
+--- `on_stdout` / `on_stderr` / `on_exit` callbacks of the same `open()` call,
+--- and turns the collected output into quickfix items when the job exits.
 ---
 --- @param task table
 function M.run(task)
   if type(task) ~= 'table' or vim.tbl_isempty(task) then
     return
   end
-  -- read the flags before expand_task(), an OS override replaces the table
-  local is_background = task.isBackground
-  local problem_matcher = task.problemMatcher
   init_variables()
-  local runner, opts = task_runner.to_runner(expand_task(task))
+  local expanded = expand_task(task)
+  local runner, opts = task_runner.to_runner(expanded)
   if runner == nil then
     return
   end
-
-  if is_background then
-    local name = task.description or task.command or 'task'
-    background.start(name, runner, opts, problem_matcher)
-    return
-  end
-
   local ok, code_runner = pcall(require, 'code-runner')
   if not ok then
     vim.notify('[tasks.nvim] code-runner.nvim is required to run tasks', vim.log.levels.ERROR)
     return
   end
-  if type(problem_matcher) == 'table' and not vim.tbl_isempty(problem_matcher) then
-    local on_stdout, on_stderr, on_exit = problems.callbacks(problem_matcher)
+  local matcher = expanded.problemMatcher
+  if type(matcher) == 'table' and not vim.tbl_isempty(matcher) then
+    local title = ' task: ' .. (expanded.description or runner)
+    local on_stdout, on_stderr, on_exit = problems.callbacks(matcher, title)
     opts.on_stdout = on_stdout
     opts.on_stderr = on_stderr
     opts.on_exit = on_exit
   end
   code_runner.open(runner, opts)
+end
+
+--- Status line string of the jobs started by tasks.nvim.
+---
+--- Delegates to `code-runner.status()`, which counts every job code-runner
+--- knows about, including the ones launched with `keep = true`.
+---
+--- @return string
+function M.status()
+  local ok, code_runner = pcall(require, 'code-runner')
+  if not ok or type(code_runner.status) ~= 'function' then
+    return ''
+  end
+  return code_runner.status()
+end
+
+--- Stop a job started by tasks.nvim, or all of them when {id} is nil.
+---
+--- @param id? integer
+function M.stop(id)
+  local ok, code_runner = pcall(require, 'code-runner')
+  if not ok or type(code_runner.stop) ~= 'function' then
+    return
+  end
+  code_runner.stop(id)
 end
 
 function M.edit(global)

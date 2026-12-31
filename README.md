@@ -8,11 +8,11 @@ Tasks are defined in simple TOML files, support VSCode-style variable expansion,
 OS-specific overrides, problem matchers for quickfix integration,
 and can be launched via built-in commands, telescope.nvim, or picker.nvim.
 
-Foreground task execution is delegated to [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim):
+Task execution is delegated to [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim):
 `tasks.nvim` converts each task into a code-runner runner and opens it with
-`code-runner.open(runner, opts)`. Background tasks and problem matchers are
-handled by `tasks.nvim` itself, see
-[🔁 How Tasks Are Executed](#-how-tasks-are-executed).
+`code-runner.open(runner, opts)`. Background tasks become `keep = true` +
+`show = false` jobs, and problem matchers are passed as code-runner callbacks,
+see [🔁 How Tasks Are Executed](#-how-tasks-are-executed).
 
 [![Run Tests](https://github.com/wsdjeg/tasks.nvim/actions/workflows/test.yml/badge.svg)](https://github.com/wsdjeg/tasks.nvim/actions/workflows/test.yml)
 [![GitHub License](https://img.shields.io/github/license/wsdjeg/tasks.nvim)](LICENSE)
@@ -78,7 +78,6 @@ tasks.nvim works with all major Neovim plugin managers.
       'wsdjeg/tasks.nvim',
       depends = {
         'wsdjeg/code-runner.nvim',
-        'wsdjeg/job.nvim',
         'wsdjeg/toml.nvim',
       },
     },
@@ -92,7 +91,6 @@ tasks.nvim works with all major Neovim plugin managers.
     'wsdjeg/tasks.nvim',
     dependencies = {
       'wsdjeg/code-runner.nvim',
-      'wsdjeg/job.nvim',
       'wsdjeg/toml.nvim',
     },
     config = function()
@@ -108,7 +106,6 @@ tasks.nvim works with all major Neovim plugin managers.
     'wsdjeg/tasks.nvim',
     requires = {
       'wsdjeg/code-runner.nvim',
-      'wsdjeg/job.nvim',
       'wsdjeg/toml.nvim',
     },
     config = function()
@@ -197,14 +194,15 @@ calls the same function, `tasks.run(task)`:
 
 ```
 task (TOML)
-  -> tasks.expand_task()              expand ${variables}, apply OS override
+  -> tasks.expand_task()              expand ${variables}, merge OS override
   -> tasks.runner.to_runner()         task -> runner string + opts
-
-  isBackground == true:
-    -> tasks.background.start()       job.nvim job, no runner window
-  otherwise:
-    -> code-runner.open(runner, opts) open the runner window and start the job
+  -> code-runner.open(runner, opts)   starts the job, keeps it alive or not
 ```
+
+There is a single execution path: **all** tasks, foreground and background
+alike, are started by [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim).
+tasks.nvim never starts a job itself, it only translates a task definition
+into a runner string plus the options of `code-runner.open()`.
 
 `tasks.runner.to_runner(task)` returns two values:
 
@@ -216,18 +214,27 @@ task (TOML)
     name nor pass the command string through `printf()` (it only does that
     when a file path is given)
   - `cwd`, `env`, `encoding` taken from `task.options`
+  - `keep = true` + `show = false` for `isBackground` tasks (see below)
 
-Two task properties are **not** forwarded to code-runner, because
-`code-runner.open()` keeps a single runner window and stops the previous
-runner on every call:
+The task-level properties are mapped onto code-runner options:
 
-| Task property    | Handled by        | Description                                                              |
-| ---------------- | ----------------- | ------------------------------------------------------------------------ |
-| `isBackground`   | `tasks.background`| Started with [job.nvim](https://github.com/wsdjeg/job.nvim); a background task stays alive while other tasks run, and a notification is shown on exit |
-| `problemMatcher` | `tasks.problems`  | Output is collected through the `on_stdout` / `on_stderr` / `on_exit` callbacks of `code-runner.open()`, and converted into quickfix items when the job exits |
+| Task property    | Mapping / handled by | Description                                                                                                    |
+| ---------------- | -------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `isBackground`   | `keep` + `show`      | Becomes `keep = true` (the job is not stopped by the next task) and `show = false` (no runner window is opened) |
+| `problemMatcher` | `tasks.problems`     | Passed as the `on_stdout` / `on_stderr` / `on_exit` callbacks of the same `open()` call and converted into quickfix items when the job exits |
 
-Both flags are read before variable expansion, so they also apply when an OS
-override (`[task.linux]`, `[task.windows]`, `[task.osx]`) replaces the task.
+Both are part of the expanded task, so they also apply when an OS override
+(`[task.linux]`, `[task.windows]`, `[task.osx]`) is merged into the task.
+
+### Job control
+
+Because code-runner owns every job, task status and job control are delegated
+to it as well:
+
+| Function         | Description                                                             |
+| ---------------- | ----------------------------------------------------------------------- |
+| `tasks.status()` | `' N running, M done'`, counting all jobs code-runner knows about        |
+| `tasks.stop(id?)`| Stop one job, or all of them when `id` is omitted                       |
 
 You can configure a task in `.tasks.toml`:
 
@@ -277,8 +284,9 @@ To run a task in the background, set `isBackground` to `true`:
 
 **Note**: When a new foreground task is executed, it will kill the previous
 foreground task. To keep a task running while launching another, set
-`isBackground = true`; background tasks are started with job.nvim and are not
-stopped by later tasks.
+`isBackground = true`: such a task is opened with `keep = true` and
+`show = false`, so it is not stopped by later tasks and no runner window is
+opened for it.
 
 ### Task Properties
 
@@ -377,9 +385,10 @@ environment variables, and output encoding of a task:
 
 Problem matchers capture messages from task output and show them as
 quickfix entries, making it easy to navigate errors.
-The output is parsed when the task exits, both for foreground tasks
-(via the code-runner callbacks) and for background tasks (in the job.nvim
-`on_exit` handler).
+The output is buffered through the `on_stdout` / `on_stderr` callbacks of
+`code-runner.open()` and parsed when the job exits (`on_exit`). This works the
+same way for foreground and background tasks, because both are started by
+code-runner.
 
 `problemMatcher` supports `errorformat` and `pattern` properties.
 
@@ -521,7 +530,6 @@ require('plug').add({
     'wsdjeg/tasks.nvim',
     depends = {
       'wsdjeg/code-runner.nvim',
-      'wsdjeg/job.nvim',
       'wsdjeg/toml.nvim',
       'wsdjeg/logger.nvim',
     },
@@ -548,7 +556,6 @@ If you encounter any bugs or have suggestions, please file an issue in the
 - [VSCode Tasks](https://code.visualstudio.com/docs/editor/tasks) — original inspiration
 - [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) — fuzzy finder integration
 - [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim) — task execution backend
-- [job.nvim](https://github.com/wsdjeg/job.nvim) — background task execution
 
 ## 📄 License
 
