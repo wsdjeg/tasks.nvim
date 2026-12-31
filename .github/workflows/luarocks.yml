@@ -20,3 +20,5 @@ jobs:
           dependencies: |
             toml.nvim
             code-runner.nvim
+            job.nvim
+

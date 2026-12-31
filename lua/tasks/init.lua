@@ -24,6 +24,8 @@ local toml = require('toml')
 local log = require('tasks.logger')
 local config = require('tasks.config')
 local task_runner = require('tasks.runner')
+local background = require('tasks.background')
+local problems = require('tasks.problems')
 
 local function load()
   log.debug('start to load task config:')
@@ -123,23 +125,46 @@ local function expand_task(task)
   return task
 end
 
---- Expand the task and convert it into a code-runner runner, then hand it
---- over to `code-runner.open(runner, opts)` for execution.
+--- Run a task.
+---
+--- The task is expanded, converted into a code-runner runner, and then:
+---
+--- - `isBackground` tasks are started with job.nvim, because code-runner keeps
+---   a single runner window and stops the previous runner on every `open()`
+--- - foreground tasks are handed to `code-runner.open(runner, opts)`
+--- - when the task defines a `problemMatcher`, its output is collected through
+---   the code-runner callbacks and turned into quickfix items on exit
 ---
 --- @param task table
 function M.run(task)
   if type(task) ~= 'table' or vim.tbl_isempty(task) then
     return
   end
+  -- read the flags before expand_task(), an OS override replaces the table
+  local is_background = task.isBackground
+  local problem_matcher = task.problemMatcher
   init_variables()
   local runner, opts = task_runner.to_runner(expand_task(task))
   if runner == nil then
     return
   end
+
+  if is_background then
+    local name = task.description or task.command or 'task'
+    background.start(name, runner, opts, problem_matcher)
+    return
+  end
+
   local ok, code_runner = pcall(require, 'code-runner')
   if not ok then
     vim.notify('[tasks.nvim] code-runner.nvim is required to run tasks', vim.log.levels.ERROR)
     return
+  end
+  if type(problem_matcher) == 'table' and not vim.tbl_isempty(problem_matcher) then
+    local on_stdout, on_stderr, on_exit = problems.callbacks(problem_matcher)
+    opts.on_stdout = on_stdout
+    opts.on_stderr = on_stderr
+    opts.on_exit = on_exit
   end
   code_runner.open(runner, opts)
 end

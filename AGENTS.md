@@ -4,9 +4,11 @@ A task manager for Neovim, inspired by VSCode's tasks system. Manages task defin
 in TOML config files, supports variable expansion, custom providers, and integrates with
 telescope.nvim / picker.nvim for task selection.
 
-Task execution is delegated to `code-runner.nvim`: tasks are converted into a
+Foreground task execution is delegated to `code-runner.nvim`: tasks are converted into a
 code-runner *runner* (command string + job options) in this repository, and
-launched with `code-runner.open(runner, opts)`.
+launched with `code-runner.open(runner, opts)`. Background tasks and problem matchers
+are owned by tasks.nvim itself, because code-runner only runs one runner at a time
+and has no task concepts left.
 
 ---
 
@@ -18,6 +20,8 @@ tasks.nvim/
 │   ├── tasks/
 │   │   ├── init.lua          # Main module: setup(), get(), run(), list(), edit(), get_tasks(), expand_task(), reg_provider()
 │   │   ├── runner.lua        # Task -> code-runner runner conversion: to_runner(task) -> runner, opts
+│   │   ├── background.lua    # Background tasks started with job.nvim: start(), stop(), status(), ids()
+│   │   ├── problems.lua      # Problem matchers: parse(), apply(), collector(), callbacks()
 │   │   ├── config.lua        # Configuration: global_tasks, local_tasks, provider list
 │   │   ├── logger.lua        # Logging utility
 │   │   ├── utils.lua         # Path utilities, menu system, OS detection
@@ -39,6 +43,8 @@ tasks.nvim/
 │   ├── install_deps.lua      # Cross-platform dependency installer
 │   ├── toml.lua              # TOML parser (test dependency)
 │   ├── runner_spec.lua       # Tests for task -> runner conversion and tasks.run()
+│   ├── background_spec.lua   # Tests for background tasks with a fake job.nvim
+│   ├── problems_spec.lua     # Tests for problem matchers and quickfix filling
 │   ├── example_spec.lua      # Example test suite
 │   └── .deps/                # Downloaded dependencies (luaunit)
 ├── .github/
@@ -65,14 +71,15 @@ tasks.nvim/
 | Dependency | Purpose |
 |-----------|---------|
 | [toml.nvim](https://github.com/wsdjeg/toml.nvim) | TOML config file parsing |
-| [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim) | Task execution backend (`code-runner.open(runner, opts)`) |
+| [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim) | Foreground task execution (`code-runner.open(runner, opts)`) |
+| [job.nvim](https://github.com/wsdjeg/job.nvim) | Background task execution (also a code-runner dependency) |
 | [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) | Optional: fuzzy task picker |
 | [picker.nvim](https://github.com/wsdjeg/picker.nvim) | Optional: alternative fuzzy picker |
 
 ### Test
 
 | Dependency | Purpose |
-|-----------|---------|
+|-----------|-----------|
 | [luaunit](https://github.com/bluebird75/luaunit) | Test framework (auto-downloaded by `make install-deps`) |
 
 ---
@@ -82,17 +89,38 @@ tasks.nvim/
 All task execution goes through a single entry point, `tasks.run(task)`:
 
 ```
-task (TOML)  --expand_task()-->  expanded task
-             --tasks.runner.to_runner()-->  runner (string), opts (table)
-             --code-runner.open(runner, opts)-->  job started
+task (TOML)
+  --expand_task()-->                        expanded task
+  --tasks.runner.to_runner()-->             runner (string), opts (table)
+
+  isBackground == true:
+      --tasks.background.start()-->         job.nvim job, quickfix on exit
+  otherwise:
+      --code-runner.open(runner, opts)-->   runner window, job started
 ```
 
 `tasks.runner.to_runner(task)` returns:
 
 | Value | Description |
 |-------|-------------|
-| `runner` | Shell command string: `command` joined with `args` by spaces. `%` is escaped as `%%`, because `code-runner` passes string runners through `printf()` with the current file name as `%s`. `nil` when the task has no `command`. |
-| `opts` | Table passed as the second argument of `code-runner.open()`: `cwd`, `env`, `encoding` (from `task.options`), plus `isBackground` and `problemMatcher` (from the task itself). |
+| `runner` | Shell command string: `command` joined with `args` by spaces. `nil` when the task has no `command`. |
+| `opts` | Table passed as the second argument of `code-runner.open()`: `file = false`, plus `cwd`, `env`, `encoding` (from `task.options`). |
+
+`opts.file = false` is important: a task carries its own command line, and
+`${file}` is already expanded by `expand_task()`, so code-runner must neither
+append the current buffer name nor pass the string runner through `printf()`
+(which it only does when a file path is present).
+
+`isBackground` and `problemMatcher` are **not** forwarded to code-runner:
+
+| Task property | Handled by | Why |
+|---------------|-----------|-----|
+| `isBackground` | `tasks.background` (job.nvim) | `code-runner.open()` stops the previous runner on every call, so a background job would be killed by the next task |
+| `problemMatcher` | `tasks.problems` | output is collected through the `on_stdout` / `on_stderr` / `on_exit` callbacks of `code-runner.open()`, and turned into quickfix items when the job exits |
+
+`tasks.run(task)` reads `isBackground` and `problemMatcher` **before**
+`expand_task()`, because an OS override (`[task.linux]`) replaces the task table
+with the OS sub-table.
 
 Callers (task viewer, telescope extension, picker source) never call
 `code-runner` directly - they call `tasks.run(task)`:
@@ -100,6 +128,7 @@ Callers (task viewer, telescope extension, picker source) never call
 - `lua/tasks/init.lua` task viewer (`Enter`)
 - `lua/telescope/_extensions/tasks.lua` `select_default`
 - `lua/picker/sources/tasks.lua` `default_action`
+- `plugin/tasks.lua` `:TasksSelect`
 
 ```lua
 -- inside tasks.nvim
@@ -254,6 +283,14 @@ tasks.run({ command = 'echo', args = { 'hi' } })
 package.loaded['code-runner'] = saved
 ```
 
+Background tasks are tested the same way by substituting `package.loaded['job']`
+with a fake `start()` that records the command and options and returns a job id,
+then invoking the recorded `on_exit` / `on_stdout` callbacks manually.
+
+`getqflist({ lines = ..., efm = ... })` only reports files as buffer numbers,
+so problem matcher tests must use an `errorformat` whose line number is followed
+by a separator (e.g. `%f:%l:%c %m` with data `file.lua:5:2 msg`).
+
 ### Test Environment
 
 `test/minimal_init.lua` sets up:
@@ -355,7 +392,7 @@ local tasks = require('tasks')
 |----------|-------------|
 | `setup(opt)` | Initialize plugin with config |
 | `get()` | Load tasks, show picker menu, return selected task |
-| `run(task)` | Expand a task, convert it into a code-runner runner, call `code-runner.open(runner, opts)` |
+| `run(task)` | Expand a task and run it: background tasks go to `tasks.background`, the rest to `code-runner.open(runner, opts)` |
 | `list()` | Load tasks, show task viewer buffer |
 | `edit(global)` | Edit global (`true`) or local (`false`) tasks file |
 | `get_tasks()` | Load and return all tasks as a table |
@@ -370,7 +407,34 @@ local task_runner = require('tasks.runner')
 
 | Function | Description |
 |----------|-------------|
-| `to_runner(task)` | Convert an expanded task into `runner, opts` for `code-runner.open()` |
+| `to_runner(task)` | Convert an expanded task into `runner, opts` for `code-runner.open()` (`opts.file = false`) |
+
+### Module: `tasks.background`
+
+```lua
+local background = require('tasks.background')
+```
+
+| Function | Description |
+|----------|-------------|
+| `start(name, cmd, opts, matcher?)` | Start a task with job.nvim, returns the job id (`0` on failure) |
+| `stop(id?)` | Stop one background job, or all running ones when `id` is omitted |
+| `status()` | `' N running, M done'` string of the background jobs |
+| `ids()` | Job ids recorded by tasks.nvim |
+| `reset()` | Forget all recorded jobs (used by tests) |
+
+### Module: `tasks.problems`
+
+```lua
+local problems = require('tasks.problems')
+```
+
+| Function | Description |
+|----------|-------------|
+| `parse(lines, matcher)` | Parse output lines into quickfix items (`pattern` or `errorformat`) |
+| `apply(items, title?)` | Replace the quickfix list and open quickfix (`false` when empty) |
+| `collector(matcher, title?)` | Buffer stdout/stderr, `finish()` parses and fills quickfix |
+| `callbacks(matcher, title?)` | Ready-made `on_stdout`, `on_stderr`, `on_exit` for `code-runner.open()` |
 
 ### Configuration
 

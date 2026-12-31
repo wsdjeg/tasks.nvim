@@ -8,9 +8,11 @@ Tasks are defined in simple TOML files, support VSCode-style variable expansion,
 OS-specific overrides, problem matchers for quickfix integration,
 and can be launched via built-in commands, telescope.nvim, or picker.nvim.
 
-Task execution is delegated to [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim):
+Foreground task execution is delegated to [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim):
 `tasks.nvim` converts each task into a code-runner runner and opens it with
-`code-runner.open(runner, opts)`.
+`code-runner.open(runner, opts)`. Background tasks and problem matchers are
+handled by `tasks.nvim` itself, see
+[🔁 How Tasks Are Executed](#-how-tasks-are-executed).
 
 [![Run Tests](https://github.com/wsdjeg/tasks.nvim/actions/workflows/test.yml/badge.svg)](https://github.com/wsdjeg/tasks.nvim/actions/workflows/test.yml)
 [![GitHub License](https://img.shields.io/github/license/wsdjeg/tasks.nvim)](LICENSE)
@@ -60,8 +62,8 @@ Task execution is delegated to [code-runner.nvim](https://github.com/wsdjeg/code
 - Automatic task detection for npm (`package.json`)
 - Extensible task provider API for custom auto-detection
 - Integration with [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) and [picker.nvim](https://github.com/wsdjeg/picker.nvim)
-- Background task support
-- Tasks are converted into a code-runner runner and launched with
+- Background task support, running several tasks at the same time
+- Foreground tasks are converted into a code-runner runner and launched with
   `code-runner.open(runner, opts)` ([code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim))
 
 ## 📦 Installation
@@ -76,6 +78,7 @@ tasks.nvim works with all major Neovim plugin managers.
       'wsdjeg/tasks.nvim',
       depends = {
         'wsdjeg/code-runner.nvim',
+        'wsdjeg/job.nvim',
         'wsdjeg/toml.nvim',
       },
     },
@@ -89,6 +92,7 @@ tasks.nvim works with all major Neovim plugin managers.
     'wsdjeg/tasks.nvim',
     dependencies = {
       'wsdjeg/code-runner.nvim',
+      'wsdjeg/job.nvim',
       'wsdjeg/toml.nvim',
     },
     config = function()
@@ -104,6 +108,7 @@ tasks.nvim works with all major Neovim plugin managers.
     'wsdjeg/tasks.nvim',
     requires = {
       'wsdjeg/code-runner.nvim',
+      'wsdjeg/job.nvim',
       'wsdjeg/toml.nvim',
     },
     config = function()
@@ -194,18 +199,35 @@ calls the same function, `tasks.run(task)`:
 task (TOML)
   -> tasks.expand_task()              expand ${variables}, apply OS override
   -> tasks.runner.to_runner()         task -> runner string + opts
-  -> code-runner.open(runner, opts)   open the runner window and start the job
+
+  isBackground == true:
+    -> tasks.background.start()       job.nvim job, no runner window
+  otherwise:
+    -> code-runner.open(runner, opts) open the runner window and start the job
 ```
 
 `tasks.runner.to_runner(task)` returns two values:
 
 - **runner**: the shell command string, i.e. `command` followed by `args` joined
   with spaces. A task without `command` produces `nil` and is not run.
-  `%` in the command is escaped as `%%`, because code-runner passes string
-  runners through `printf()` with the current file name as `%s`.
 - **opts**: passed as the second argument of `code-runner.open()`:
+  - `file = false`: a task carries its own command line and `${file}` is
+    already expanded, so code-runner must neither append the current buffer
+    name nor pass the command string through `printf()` (it only does that
+    when a file path is given)
   - `cwd`, `env`, `encoding` taken from `task.options`
-  - `isBackground`, `problemMatcher` taken from the task itself
+
+Two task properties are **not** forwarded to code-runner, because
+`code-runner.open()` keeps a single runner window and stops the previous
+runner on every call:
+
+| Task property    | Handled by        | Description                                                              |
+| ---------------- | ----------------- | ------------------------------------------------------------------------ |
+| `isBackground`   | `tasks.background`| Started with [job.nvim](https://github.com/wsdjeg/job.nvim); a background task stays alive while other tasks run, and a notification is shown on exit |
+| `problemMatcher` | `tasks.problems`  | Output is collected through the `on_stdout` / `on_stderr` / `on_exit` callbacks of `code-runner.open()`, and converted into quickfix items when the job exits |
+
+Both flags are read before variable expansion, so they also apply when an OS
+override (`[task.linux]`, `[task.windows]`, `[task.osx]`) replaces the task.
 
 You can configure a task in `.tasks.toml`:
 
@@ -223,6 +245,7 @@ which runs as:
 
 ```lua
 require('code-runner').open('make build', {
+  file = false,
   cwd = '/path/to/project',
   env = { CC = 'clang' },
 })
@@ -252,8 +275,10 @@ To run a task in the background, set `isBackground` to `true`:
     isBackground = true
 ```
 
-**Note**: When a new task is executed, it will kill the previous task.
-To keep a task running while launching another, set `isBackground = true`.
+**Note**: When a new foreground task is executed, it will kill the previous
+foreground task. To keep a task running while launching another, set
+`isBackground = true`; background tasks are started with job.nvim and are not
+stopped by later tasks.
 
 ### Task Properties
 
@@ -261,7 +286,7 @@ To keep a task running while launching another, set `isBackground = true`.
 | ---------------- | --------------------------------------------------------------------------------------- |
 | `command`        | The actual command to execute.                                                          |
 | `args`           | The arguments passed to the command, a list of strings. May be omitted.                 |
-| `options`        | Override the defaults for `cwd`, `env` or `shell`. See [Task Options](#task-options).  |
+| `options`        | Override the defaults for `cwd`, `env` or `encoding`. See [Task Options](#task-options). |
 | `isBackground`   | Whether the task should run in the background. Defaults to `false`.                     |
 | `description`    | Short description of the task, shown in the task viewer and pickers.                    |
 | `problemMatcher` | Problems matcher of the task. See [Task Problems Matcher](#-task-problems-matcher).     |
@@ -330,7 +355,7 @@ the matching OS table is merged into the task on that platform.
 ### Task Options
 
 The `options` table allows you to override the working directory,
-environment variables, and shell settings for a task:
+environment variables, and output encoding of a task:
 
 ```toml
 [test]
@@ -346,13 +371,15 @@ environment variables, and shell settings for a task:
 | ---------- | ------------------------------------------------------------------------------- |
 | `cwd`      | Working directory for the task. Supports variable expansion.                     |
 | `env`      | Environment variables as key-value pairs.                                       |
-| `shell`    | Whether to run the command in a shell.                                          |
 | `encoding` | Output encoding of the command; non-UTF-8 output is converted automatically.     |
 
 ## 🔍 Task Problems Matcher
 
 Problem matchers capture messages from task output and show them as
 quickfix entries, making it easy to navigate errors.
+The output is parsed when the task exits, both for foreground tasks
+(via the code-runner callbacks) and for background tasks (in the job.nvim
+`on_exit` handler).
 
 `problemMatcher` supports `errorformat` and `pattern` properties.
 
@@ -494,6 +521,7 @@ require('plug').add({
     'wsdjeg/tasks.nvim',
     depends = {
       'wsdjeg/code-runner.nvim',
+      'wsdjeg/job.nvim',
       'wsdjeg/toml.nvim',
       'wsdjeg/logger.nvim',
     },
@@ -520,8 +548,10 @@ If you encounter any bugs or have suggestions, please file an issue in the
 - [VSCode Tasks](https://code.visualstudio.com/docs/editor/tasks) — original inspiration
 - [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) — fuzzy finder integration
 - [code-runner.nvim](https://github.com/wsdjeg/code-runner.nvim) — task execution backend
+- [job.nvim](https://github.com/wsdjeg/job.nvim) — background task execution
 
 ## 📄 License
 
 Licensed under GPL-3.0.
+
 

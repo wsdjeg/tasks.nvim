@@ -15,7 +15,9 @@ TestToRunnerCommand = {}
 function TestToRunnerCommand:test_command_only()
   local cmd, opts = runner.to_runner({ command = 'make build' })
   lu.assertEquals(cmd, 'make build')
-  lu.assertEquals(opts, {})
+  -- file = false: code-runner must not append the current buffer name and
+  -- must not run the command through printf()
+  lu.assertEquals(opts.file, false)
 end
 
 function TestToRunnerCommand:test_command_with_args()
@@ -52,10 +54,22 @@ function TestToRunnerCommand:test_non_table_returns_nil()
   lu.assertNil(cmd2)
 end
 
-function TestToRunnerCommand:test_percent_is_escaped()
-  -- code-runner passes string runners through printf(), so % must be escaped
-  local cmd = runner.to_runner({ command = 'date +%Y-%m-%d' })
-  lu.assertEquals(cmd, 'date +%%Y-%%m-%%d')
+function TestToRunnerCommand:test_percent_is_not_escaped()
+  -- code-runner only runs string runners through printf() when a file is
+  -- passed; with file = false the command is used verbatim
+  local cmd, opts = runner.to_runner({ command = 'date +%Y-%m-%d' })
+  lu.assertEquals(cmd, 'date +%Y-%m-%d')
+  lu.assertEquals(opts.file, false)
+end
+
+function TestToRunnerCommand:test_expanded_file_variable_kept()
+  -- ${file} is expanded by expand_task() before to_runner(), so the path is
+  -- part of the command string and code-runner must not add its own
+  local cmd = runner.to_runner({
+    command = 'nvim -l',
+    args = { '/tmp/script.lua' },
+  })
+  lu.assertEquals(cmd, 'nvim -l /tmp/script.lua')
 end
 
 ------------------------------------------------------------------
@@ -87,21 +101,24 @@ function TestToRunnerOptions:test_encoding()
   lu.assertEquals(opts.encoding, 'gbk')
 end
 
-function TestToRunnerOptions:test_no_options_gives_empty_opts()
+function TestToRunnerOptions:test_no_options_gives_no_extra_opts()
   local _, opts = runner.to_runner({ command = 'make' })
   lu.assertNil(opts.cwd)
   lu.assertNil(opts.env)
   lu.assertNil(opts.encoding)
+  lu.assertEquals(opts.file, false)
 end
 
-function TestToRunnerOptions:test_background_and_problem_matcher_forwarded()
+function TestToRunnerOptions:test_background_and_problem_matcher_not_in_opts()
+  -- background jobs and problem matchers are handled by tasks.nvim itself,
+  -- code-runner's open() only accepts job options
   local _, opts = runner.to_runner({
     command = 'make',
     isBackground = true,
     problemMatcher = { errorformat = '%f:%l:%m' },
   })
-  lu.assertTrue(opts.isBackground)
-  lu.assertEquals(opts.problemMatcher.errorformat, '%f:%l:%m')
+  lu.assertNil(opts.isBackground)
+  lu.assertNil(opts.problemMatcher)
 end
 
 ------------------------------------------------------------------
@@ -135,6 +152,7 @@ function TestTasksRun:test_run_calls_open()
   end)
   lu.assertEquals(#fake_runner.calls, 1)
   lu.assertEquals(fake_runner.calls[1].cmd, 'echo hi')
+  lu.assertEquals(fake_runner.calls[1].opts.file, false)
 end
 
 function TestTasksRun:test_run_expands_variables_before_open()
@@ -174,6 +192,31 @@ function TestTasksRun:test_run_without_code_runner_does_not_throw()
   end)
   package.loaded['code-runner'] = saved
   lu.assertTrue(ok, 'run() should not throw when code-runner is missing: ' .. tostring(err))
+end
+
+function TestTasksRun:test_run_without_problem_matcher_has_no_callbacks()
+  with_fake_code_runner(function()
+    tasks.run({ command = 'make test' })
+  end)
+  lu.assertEquals(#fake_runner.calls, 1)
+  lu.assertNil(fake_runner.calls[1].opts.on_stdout)
+  lu.assertNil(fake_runner.calls[1].opts.on_stderr)
+  lu.assertNil(fake_runner.calls[1].opts.on_exit)
+end
+
+function TestTasksRun:test_run_with_problem_matcher_passes_callbacks()
+  with_fake_code_runner(function()
+    tasks.run({
+      command = 'make test',
+      problemMatcher = { useStdout = true, errorformat = '%f:%l:%c %m' },
+    })
+  end)
+  lu.assertEquals(#fake_runner.calls, 1)
+  local opts = fake_runner.calls[1].opts
+  lu.assertEquals(type(opts.on_stdout), 'function')
+  lu.assertEquals(type(opts.on_stderr), 'function')
+  lu.assertEquals(type(opts.on_exit), 'function')
+  lu.assertNil(opts.problemMatcher)
 end
 
 ------------------------------------------------------------------
